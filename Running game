@@ -1,0 +1,274 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+
+// Single-file, previewable endless running game // Controls: Space/ArrowUp/Click/Tap to jump, P to pause, R to restart // Mobile friendly, no external assets
+
+export default function EndlessRunnerGame() { // Layout const containerRef = useRef(null); const [size, setSize] = useState({ w: 900, h: 360 });
+
+// Game state const [running, setRunning] = useState(false); const [paused, setPaused] = useState(false); const [gameOver, setGameOver] = useState(false); const [score, setScore] = useState(0); const [highScore, setHighScore] = useState(0);
+
+// Player physics const groundY = 0; // ground is y=0 for physics; we convert to CSS later const gravity = 2000; // px/s^2 const jumpVelocity = 900; // px/s const playerRef = useRef({ y: 0, vy: 0 });
+
+// Obstacles const [obstacles, setObstacles] = useState([]); const speedRef = useRef(360); // base horizontal speed (px/s) const spawnCooldownRef = useRef(0);
+
+// Time const lastTimeRef = useRef(null); const rafRef = useRef(null);
+
+// Responsive sizing useEffect(() => { const handleResize = () => { const el = containerRef.current; if (!el) return; const w = Math.min(900, el.clientWidth); const h = Math.max(260, Math.round(w * 0.4)); setSize({ w, h }); }; handleResize(); window.addEventListener("resize", handleResize); return () => window.removeEventListener("resize", handleResize); }, []);
+
+// Start game const start = () => { setRunning(true); setPaused(false); setGameOver(false); setScore(0); playerRef.current = { y: 0, vy: 0 }; setObstacles([]); speedRef.current = 360; spawnCooldownRef.current = 0; lastTimeRef.current = null; };
+
+const restart = () => start();
+
+const pauseToggle = () => { if (!running) return; setPaused(p => !p); };
+
+// Jump const jump = () => { if (!running || paused) return; // If on ground, jump if (playerRef.current.y <= groundY + 1) { playerRef.current.vy = jumpVelocity; } };
+
+// Input handlers useEffect(() => { const onKey = (e) => { if (e.repeat) return; if (e.code === "Space" || e.code === "ArrowUp") { e.preventDefault(); if (!running) start(); else if (gameOver) restart(); else jump(); } else if (e.code === "KeyP") { e.preventDefault(); pauseToggle(); } else if (e.code === "KeyR") { e.preventDefault(); restart(); } }; window.addEventListener("keydown", onKey, { passive: false }); return () => window.removeEventListener("keydown", onKey); }, [running, paused, gameOver]);
+
+// Game loop useEffect(() => { if (!running || paused) { if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = null; } lastTimeRef.current = null; return; }
+
+const loop = (t) => {
+  if (lastTimeRef.current == null) lastTimeRef.current = t;
+  const dt = Math.min(0.032, (t - lastTimeRef.current) / 1000); // clamp big frames
+  lastTimeRef.current = t;
+
+  // Increase difficulty slowly
+  speedRef.current += dt * 8; // gradual speed up
+
+  // Player physics
+  let { y, vy } = playerRef.current;
+  vy -= gravity * dt;
+  y += vy * dt;
+  if (y < groundY) {
+    y = groundY;
+    vy = 0;
+  }
+  playerRef.current = { y, vy };
+
+  // Spawn obstacles
+  spawnCooldownRef.current -= dt;
+  if (spawnCooldownRef.current <= 0) {
+    const gap = 1.0 + Math.random() * 0.8; // seconds until next spawn
+    spawnCooldownRef.current = gap;
+    const height = 28 + Math.floor(Math.random() * 40); // px height
+    const width = 22 + Math.floor(Math.random() * 30);
+    const yOffset = 0; // at ground
+    setObstacles((prev) => [
+      ...prev,
+      {
+        id: crypto.randomUUID(),
+        x: size.w + 10,
+        y: yOffset,
+        w: width,
+        h: height,
+      },
+    ]);
+  }
+
+  // Move obstacles & remove off-screen
+  setObstacles((prev) =>
+    prev
+      .map((o) => ({ ...o, x: o.x - speedRef.current * dt }))
+      .filter((o) => o.x + o.w > -20)
+  );
+
+  // Score
+  setScore((s) => s + Math.floor(dt * 100));
+
+  // Collision detection (AABB)
+  const playerBox = getPlayerBox(size);
+  for (const o of obstaclesRef.current) {
+    const obstacleBox = { x: o.x, y: size.h - groundHeight - o.h, w: o.w, h: o.h };
+    if (rectsIntersect(playerBox, obstacleBox)) {
+      // Game over
+      setGameOver(true);
+      setRunning(false);
+      setPaused(false);
+      setHighScore((hs) => Math.max(hs, Math.round(score)));
+      return; // stop loop this frame; cleanup in effect
+    }
+  }
+
+  rafRef.current = requestAnimationFrame(loop);
+};
+
+rafRef.current = requestAnimationFrame(loop);
+return () => {
+  if (rafRef.current) cancelAnimationFrame(rafRef.current);
+  rafRef.current = null;
+};
+
+}, [running, paused, size]);
+
+// Keep an up-to-date ref for obstacles for collision detection inside RAF const obstaclesRef = useRef(obstacles); useEffect(() => { obstaclesRef.current = obstacles; }, [obstacles]);
+
+// Track & persist high score useEffect(() => { const saved = localStorage.getItem("runner_highscore"); if (saved) setHighScore(parseInt(saved, 10) || 0); }, []); useEffect(() => { localStorage.setItem("runner_highscore", String(Math.round(highScore))); }, [highScore]);
+
+// Visual constants const groundHeight = useMemo(() => Math.max(22, Math.round(size.h * 0.08)), [size.h]); const playerSize = useMemo(() => ({ w: Math.max(34, Math.round(size.h * 0.11)), h: Math.max(34, Math.round(size.h * 0.11)) }), [size.h]);
+
+// Helpers function getPlayerBox(size) { const x = Math.round(size.w * 0.18); const py = size.h - groundHeight - playerRef.current.y - playerSize.h; return { x, y: py, w: playerSize.w, h: playerSize.h }; }
+
+function rectsIntersect(a, b) { return !(a.x + a.w < b.x || b.x + b.w < a.x || a.y + a.h < b.y || b.y + b.h < a.y); }
+
+const playerBox = getPlayerBox(size);
+
+// Sky stripes for parallax const skyLayers = [ { h: 6, opacity: 0.2 }, { h: 6, opacity: 0.15 }, { h: 6, opacity: 0.1 }, ];
+
+return ( <div ref={containerRef} className="w-full mx-auto max-w-5xl select-none"> {/* Header */} <div className="flex items-center justify-between py-3"> <h1 className="text-2xl md:text-3xl font-bold tracking-tight"> 🏃‍♂️ Endless Runner </h1> <div className="flex items-center gap-3 text-sm"> <div className="px-3 py-1 rounded-full bg-zinc-100 dark:bg-zinc-800"> Score: <span className="font-semibold">{Math.round(score)}</span> </div> <div className="px-3 py-1 rounded-full bg-zinc-100 dark:bg-zinc-800"> Best: <span className="font-semibold">{Math.round(highScore)}</span> </div> </div> </div>
+
+{/* Game stage */}
+  <div
+    className="relative overflow-hidden rounded-2xl shadow-lg bg-gradient-to-b from-sky-100 to-sky-200 dark:from-zinc-800 dark:to-zinc-900"
+    style={{ width: size.w, height: size.h }}
+    onMouseDown={() => jump()}
+    onTouchStart={() => jump()}
+    role="button"
+    aria-label="Game canvas"
+    tabIndex={0}
+    onKeyDown={(e) => {
+      // make div focusable for space key when clicked
+      if (e.code === "Space" || e.code === "ArrowUp") {
+        e.preventDefault();
+        if (!running) start();
+        else if (gameOver) restart();
+        else jump();
+      }
+    }}
+  >
+    {/* Parallax sky */}
+    <div className="absolute inset-0">
+      {skyLayers.map((s, i) => (
+        <div
+          key={i}
+          className="w-full"
+          style={{
+            position: "absolute",
+            top: `${10 + i * 18}%`,
+            height: s.h,
+            background: "white",
+            opacity: s.opacity,
+            transform: `translateX(${(-score * (0.05 + i * 0.03)) % (size.w + 200)}px)`,
+          }}
+        />
+      ))}
+    </div>
+
+    {/* Ground */}
+    <div
+      className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-emerald-600 to-emerald-500"
+      style={{ height: groundHeight }}
+    >
+      {/* ground ticks */}
+      <div className="absolute inset-0 opacity-30">
+        {Array.from({ length: 40 }).map((_, i) => (
+          <div
+            key={i}
+            className="absolute top-0 bottom-0 w-px bg-black/50"
+            style={{
+              left: `${(i * 3.5 + (score % 35) / 10) % 100}%`,
+            }}
+          />
+        ))}
+      </div>
+    </div>
+
+    {/* Player */}
+    <div
+      className="absolute bg-gradient-to-br from-yellow-400 to-amber-500 border border-amber-700/30 shadow-md rounded-xl"
+      style={{
+        width: playerSize.w,
+        height: playerSize.h,
+        transform: `translate(${playerBox.x}px, ${playerBox.y}px)`,
+      }}
+    >
+      {/* face */}
+      <div className="absolute left-1/2 -translate-x-1/2 top-1.5 flex gap-1">
+        <div className="w-2 h-2 bg-black/70 rounded-full" />
+        <div className="w-2 h-2 bg-black/70 rounded-full" />
+      </div>
+      {/* legs */}
+      <div className="absolute bottom-1 left-1/2 -translate-x-1/2 flex gap-1">
+        <div className="w-2 h-3 bg-black/40 rounded-sm" />
+        <div className="w-2 h-3 bg-black/40 rounded-sm" />
+      </div>
+    </div>
+
+    {/* Obstacles */}
+    {obstacles.map((o) => (
+      <div
+        key={o.id}
+        className="absolute bg-gradient-to-t from-rose-600 to-rose-500 border border-rose-900/30 shadow-sm rounded-md"
+        style={{
+          width: o.w,
+          height: o.h,
+          transform: `translate(${o.x}px, ${size.h - groundHeight - o.h}px)`,
+        }}
+      />
+    ))}
+
+    {/* UI Overlays */}
+    {!running && !gameOver && (
+      <Overlay>
+        <div className="text-center space-y-4">
+          <h2 className="text-3xl font-extrabold">Ready to Run?</h2>
+          <p className="opacity-80">Press Space / Tap to jump. Avoid obstacles. ⭐</p>
+          <div className="flex items-center justify-center gap-3">
+            <button onClick={start} className="btn-primary">Start</button>
+            <button onClick={() => setHighScore(0)} className="btn-muted">Reset Best</button>
+          </div>
+          <HowTo />
+        </div>
+      </Overlay>
+    )}
+
+    {paused && !gameOver && (
+      <Overlay>
+        <div className="text-center space-y-3">
+          <h2 className="text-3xl font-extrabold">Paused</h2>
+          <p className="opacity-80">Press P to resume or tap Resume.</p>
+          <div className="flex items-center justify-center gap-3">
+            <button onClick={pauseToggle} className="btn-primary">Resume</button>
+            <button onClick={restart} className="btn-muted">Restart</button>
+          </div>
+        </div>
+      </Overlay>
+    )}
+
+    {gameOver && (
+      <Overlay>
+        <div className="text-center space-y-3">
+          <h2 className="text-3xl font-extrabold">Game Over</h2>
+          <p className="opacity-80">Score: <b>{Math.round(score)}</b> — Best: <b>{Math.round(Math.max(highScore, score))}</b></p>
+          <div className="flex items-center justify-center gap-3">
+            <button onClick={restart} className="btn-primary">Play Again</button>
+          </div>
+          <HowTo compact />
+        </div>
+      </Overlay>
+    )}
+
+    {/* Floating controls */}
+    <div className="absolute right-3 top-3 flex gap-2">
+      <button onClick={pauseToggle} className="btn-muted text-xs">{paused ? "Resume" : "Pause"}</button>
+      <button onClick={restart} className="btn-muted text-xs">Restart</button>
+    </div>
+  </div>
+
+  {/* Footer tips */}
+  <div className="flex items-center justify-between text-xs md:text-sm text-zinc-600 dark:text-zinc-400 mt-2">
+    <div>Tap/Click or press Space to jump • P: Pause • R: Restart</div>
+    <div>Made with React + Tailwind</div>
+  </div>
+
+  {/* Inline styles for buttons */}
+  <style>{`
+    .btn-primary { @apply px-4 py-2 rounded-2xl bg-black text-white dark:bg-white dark:text-black shadow hover:opacity-90 transition; }
+    .btn-muted { @apply px-3 py-1.5 rounded-2xl bg-zinc-200 text-zinc-900 dark:bg-zinc-700 dark:text-zinc-50 shadow hover:opacity-90 transition; }
+  `}</style>
+</div>
+
+); }
+
+function Overlay({ children }) { return ( <div className="absolute inset-0 backdrop-blur-sm bg-white/40 dark:bg-black/30 grid place-items-center"> <div className="bg-white/90 dark:bg-zinc-900/90 border border-zinc-200/60 dark:border-zinc-700/60 rounded-2xl p-6 md:p-8 shadow-xl w-[min(92%,520px)]"> {children} </div> </div> ); }
+
+function HowTo({ compact = false }) { return ( <div className={text-sm ${compact ? "opacity-70" : "opacity-90"}}> <ul className="list-disc text-left pl-5 space-y-1 mt-2"> <li>Jump with Space / Arrow Up or tap the game area.</li> <li>Avoid red blocks. Speed increases over time.</li> <li>Pause/Resume with P or the top-right button. Restart with R.</li> <li>Your best score is saved locally in your browser.</li> </ul> </div> ); }
+
